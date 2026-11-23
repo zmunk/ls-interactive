@@ -12,7 +12,7 @@ Use flags that preserve one entry per line. Pass `-l --color=always` if you want
 
 ## Configuration
 
-Create `~/.config/ls-interactive/config.toml` to customize the colors of Jump Hints (`/`):
+Jump mode (`/`) is currently disabled. If re-enabled, its hint colors can be customized in `~/.config/ls-interactive/config.toml`:
 
 ```toml
 [jump_hints]

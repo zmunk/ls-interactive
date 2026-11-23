@@ -30,6 +30,8 @@ mod jump;
 use config::Config;
 use jump::JumpMode;
 
+const JUMP_ENABLED: bool = false;
+
 struct Row {
     line: Line<'static>,
     name: Option<Range<usize>>,
@@ -296,14 +298,16 @@ fn main() -> Result<(), Box<dyn Error>> {
             let hint_text = if jump.is_some() {
                 "Jump: type a highlighted letter  Esc: cancel"
             } else if show_hints {
-                "/: jump  gg: first  G: last  Enter: cd/nvim  Bksp: parent  .: hidden  m: modified/name  y/Y: copy name/path  e: nvim  q/Esc/Ctrl-C: quit  ?: hide hints"
+                "gg: first  G: last  Enter: cd/nvim  Bksp: parent  .: hidden  m: modified/name  y/Y: copy name/path  e: nvim  q/Esc/Ctrl-C: quit  ?: hide hints"
             } else {
-                "/: jump  ?: hints"
+                "?: hints"
             };
-            let mut footer = vec![Span::styled(
-                hint_text,
-                Style::default().fg(Color::DarkGray),
-            )];
+            let hint_style = Style::default().fg(Color::DarkGray);
+            let mut footer = Vec::new();
+            if JUMP_ENABLED && jump.is_none() {
+                footer.push(Span::styled("/: jump  ", hint_style));
+            }
+            footer.push(Span::styled(hint_text, hint_style));
             if let Some((text, _)) = &copied {
                 footer.push(Span::styled(
                     format!("  copied: {text}"),
@@ -354,7 +358,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             pending_g = false;
             match key.code {
-                KeyCode::Char('/') if key.kind == KeyEventKind::Press => {
+                KeyCode::Char('/') if JUMP_ENABLED && key.kind == KeyEventKind::Press => {
                     jump = JumpMode::new(&rows, visible, listing_width);
                 }
                 KeyCode::Char('?') => show_hints = !show_hints,
