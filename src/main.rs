@@ -26,15 +26,18 @@ use ratatui::{
 
 mod config;
 mod jump;
+mod search;
 
 use config::Config;
 use jump::JumpMode;
+use search::{Phase, Search};
 
 const JUMP_ENABLED: bool = false;
 
 struct Row {
     line: Line<'static>,
     name: Option<Range<usize>>,
+    entry: Option<PathBuf>,
 }
 
 struct RestoreTerminal;
@@ -89,10 +92,8 @@ fn load_rows(
                 }
             }
         }
-        rows.push(Row {
-            line,
-            name: entry.map(|(_, name)| name),
-        });
+        let (entry, name) = entry.map_or((None, None), |(path, range)| (Some(path), Some(range)));
+        rows.push(Row { line, name, entry });
     }
     Ok(rows)
 }
@@ -242,6 +243,25 @@ fn resize_listing(
     terminal.hide_cursor()
 }
 
+fn selection_after_refresh(
+    rows: &[Row],
+    preferred: Option<&Path>,
+    search: Option<&mut Search>,
+) -> ListState {
+    let selected = if let Some(search) = search {
+        search.update(rows);
+        search.selection(rows, preferred)
+    } else {
+        preferred
+            .and_then(|path| {
+                rows.iter()
+                    .position(|row| row.entry.as_deref() == Some(path))
+            })
+            .or_else(|| (!rows.is_empty()).then_some(0))
+    };
+    ListState::default().with_selected(selected)
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let config = Config::load()?;
     let mut directory = std::env::current_dir()?;
@@ -266,6 +286,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut pending_g = false;
     let mut show_hints = false;
     let mut jump: Option<JumpMode> = None;
+    let mut search: Option<Search> = None;
     let mut copied: Option<(String, Instant)> = None;
 
     loop {
@@ -284,18 +305,46 @@ fn main() -> Result<(), Box<dyn Error>> {
                 Constraint::Length(1),
             ])
             .areas(frame.area());
-            let list = List::new(rows.iter().enumerate().map(|(index, row)| {
-                jump.as_ref().map_or_else(
-                    || row.line.clone(),
-                    |jump| jump.render_line(index, &row.line, config.jump_hint_style),
-                )
-            }))
+            let selected = selection.selected();
+            let preview_offset = search
+                .as_ref()
+                .filter(|search| search.phase == Phase::Query)
+                .map(|search| search.query_offset(selection.offset(), usize::from(listing.height)));
+            let list = List::new(
+                rows.iter()
+                    .enumerate()
+                    .skip(preview_offset.unwrap_or(0))
+                    .map(|(index, row)| {
+                        if let Some(search) = &search {
+                            search.render_line(
+                                index,
+                                &row.line,
+                                selected == Some(index),
+                                &config.search,
+                            )
+                        } else if let Some(jump) = &jump {
+                            jump.render_line(index, &row.line, config.jump_hint_style)
+                        } else {
+                            row.line.clone()
+                        }
+                    }),
+            )
             .highlight_style(Style::default().add_modifier(Modifier::BOLD));
-            frame.render_stateful_widget(list, listing, &mut selection);
+            if let Some(offset) = preview_offset {
+                // Render the preview independently so the old selection cannot pull it back.
+                *selection.offset_mut() = offset;
+                frame.render_widget(list, listing);
+            } else {
+                frame.render_stateful_widget(list, listing, &mut selection);
+            }
             let start = selection.offset().min(rows.len());
             visible = start..(start + usize::from(listing.height)).min(rows.len());
             listing_width = usize::from(listing.width);
-            let hint_text = if jump.is_some() {
+            let hint_text = if preview_offset.is_some() {
+                "Enter: search  Ctrl-U: clear  Esc: cancel"
+            } else if search.is_some() {
+                "n/N: next/prev  /: edit  Esc: leave search"
+            } else if jump.is_some() {
                 "Jump: type a highlighted letter  Esc: cancel"
             } else if show_hints {
                 "gg: first  G: last  Enter: cd/nvim  Bksp: parent  .: hidden  m: modified/name  y/Y: copy name/path  e: nvim  q/Esc/Ctrl-C: quit  ?: hide hints"
@@ -304,8 +353,19 @@ fn main() -> Result<(), Box<dyn Error>> {
             };
             let hint_style = Style::default().fg(Color::DarkGray);
             let mut footer = Vec::new();
-            if JUMP_ENABLED && jump.is_none() {
-                footer.push(Span::styled("/: jump  ", hint_style));
+            if let Some(search) = &search {
+                footer.push(Span::raw(format!("/{}  ", search.query)));
+                footer.push(Span::styled(
+                    format!("[{} matches]  ", search.count()),
+                    hint_style,
+                ));
+            } else if jump.is_none() {
+                let binding = if JUMP_ENABLED {
+                    "/: jump  "
+                } else {
+                    "/: search  "
+                };
+                footer.push(Span::styled(binding, hint_style));
             }
             footer.push(Span::styled(hint_text, hint_style));
             if let Some((text, _)) = &copied {
@@ -348,7 +408,77 @@ fn main() -> Result<(), Box<dyn Error>> {
                 }
                 continue;
             }
-            let current = selection.selected().unwrap_or(0);
+            if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+                break;
+            }
+            if let Some(active) = &mut search {
+                if matches!(key.code, KeyCode::Enter | KeyCode::Esc)
+                    && key.kind != KeyEventKind::Press
+                {
+                    continue;
+                }
+                if active.phase == Phase::Query {
+                    if key.code == KeyCode::Esc
+                        || (key.code == KeyCode::Enter && active.query.is_empty())
+                    {
+                        selection.select(active.restore(&rows));
+                        search = None;
+                        continue;
+                    }
+                    match key.code {
+                        KeyCode::Enter => {
+                            active.phase = Phase::Navigate;
+                            selection = ListState::default()
+                                .with_offset(selection.offset())
+                                .with_selected(active.selection(&rows, None));
+                        }
+                        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            active.query.clear();
+                            active.update(&rows);
+                        }
+                        KeyCode::Backspace => {
+                            active.query.pop();
+                            active.update(&rows);
+                        }
+                        KeyCode::Char(ch)
+                            if !ch.is_control()
+                                && (key.modifiers - KeyModifiers::SHIFT).is_empty() =>
+                        {
+                            active.query.push(ch);
+                            active.update(&rows);
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+                match key.code {
+                    KeyCode::Esc => {
+                        if selection.selected().is_none() {
+                            selection.select(active.restore(&rows));
+                        }
+                        search = None;
+                        continue;
+                    }
+                    KeyCode::Char('/') if key.kind == KeyEventKind::Press => {
+                        active.phase = Phase::Query;
+                        continue;
+                    }
+                    KeyCode::Char('n' | 'N') => {
+                        if let Some(next) = selection
+                            .selected()
+                            .and_then(|row| active.step(row, key.code == KeyCode::Char('n')))
+                        {
+                            selection.select(Some(next));
+                        }
+                        continue;
+                    }
+                    KeyCode::Enter | KeyCode::Char('e' | 'y' | 'Y')
+                        if selection.selected().is_some() => {}
+                    KeyCode::Char('.' | 'm' | 'q') => {}
+                    _ => continue,
+                }
+            }
+            let current = selection.selected();
             if key.code == KeyCode::Char('g') {
                 if pending_g {
                     selection.select((!rows.is_empty()).then_some(0));
@@ -358,8 +488,12 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             pending_g = false;
             match key.code {
-                KeyCode::Char('/') if JUMP_ENABLED && key.kind == KeyEventKind::Press => {
-                    jump = JumpMode::new(&rows, visible, listing_width);
+                KeyCode::Char('/') if key.kind == KeyEventKind::Press => {
+                    if JUMP_ENABLED {
+                        jump = JumpMode::new(&rows, visible, listing_width);
+                    } else {
+                        search = Some(Search::new(&rows, current));
+                    }
                 }
                 KeyCode::Char('?') => show_hints = !show_hints,
                 KeyCode::Char('G') => {
@@ -370,6 +504,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 {
                     let step =
                         (terminal.get_frame().area().height.saturating_sub(2) as usize / 2).max(1);
+                    let current = current.unwrap_or(0);
                     let next = if key.code == KeyCode::Char('u') {
                         current.saturating_sub(step)
                     } else {
@@ -379,31 +514,20 @@ fn main() -> Result<(), Box<dyn Error>> {
                 }
                 KeyCode::Char('q') => break,
                 KeyCode::Esc if key.kind == KeyEventKind::Press => break,
-                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
                 KeyCode::Char('.') | KeyCode::Char('m') => {
-                    let previous = rows
-                        .get(current)
-                        .map(|row| entry_for_row(&directory, &row.line))
-                        .transpose()?
-                        .flatten();
+                    let previous = current.and_then(|index| rows[index].entry.clone());
                     if key.code == KeyCode::Char('.') {
                         show_hidden = !show_hidden;
                     } else {
                         sort_modified = !sort_modified;
                     }
                     rows = load_rows(&directory, show_hidden, sort_modified, &eza_args)?;
-                    let selected = previous.and_then(|path| {
-                        rows.iter().position(|row| {
-                            entry_for_row(&directory, &row.line).ok().flatten().as_ref()
-                                == Some(&path)
-                        })
-                    });
-                    selection = ListState::default()
-                        .with_selected(selected.or_else(|| (!rows.is_empty()).then_some(0)));
+                    selection =
+                        selection_after_refresh(&rows, previous.as_deref(), search.as_mut());
                     resize_listing(&mut terminal, rows.len())?;
                 }
                 KeyCode::Char('y') | KeyCode::Char('Y') => {
-                    if let Some(row) = rows.get(current) {
+                    if let Some(row) = current.and_then(|index| rows.get(index)) {
                         if let Some(path) = entry_for_row(&directory, &row.line)? {
                             if let Some(text) = copy_path(&path, key.code == KeyCode::Char('Y'))? {
                                 copied = Some((text, Instant::now() + Duration::from_secs(1)));
@@ -415,7 +539,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     let going_up = key.code == KeyCode::Backspace;
                     let entry = if going_up {
                         None
-                    } else if let Some(row) = rows.get(current) {
+                    } else if let Some(row) = current.and_then(|index| rows.get(index)) {
                         entry_for_row(&directory, &row.line)?
                     } else {
                         None
@@ -432,12 +556,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                         terminal.hide_cursor()?;
                         result?;
                         rows = load_rows(&directory, show_hidden, sort_modified, &eza_args)?;
-                        let selected = rows.iter().position(|row| {
-                            entry_for_row(&directory, &row.line).ok().flatten().as_ref()
-                                == Some(path)
-                        });
-                        selection = ListState::default()
-                            .with_selected(selected.or_else(|| (!rows.is_empty()).then_some(0)));
+                        selection = selection_after_refresh(&rows, Some(path), search.as_mut());
                         resize_listing(&mut terminal, rows.len())?;
                         continue;
                     }
@@ -461,6 +580,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                             None
                         };
                         directory = destination.canonicalize()?;
+                        search = None;
                         rows = next_rows;
                         resize_listing(&mut terminal, rows.len())?;
                         selection = ListState::default()
@@ -468,10 +588,10 @@ fn main() -> Result<(), Box<dyn Error>> {
                     }
                 }
                 KeyCode::Char('j') if !rows.is_empty() => {
-                    selection.select(Some((current + 1).min(rows.len() - 1)));
+                    selection.select(Some((current.unwrap_or(0) + 1).min(rows.len() - 1)));
                 }
                 KeyCode::Char('k') if !rows.is_empty() => {
-                    selection.select(Some(current.saturating_sub(1)));
+                    selection.select(Some(current.unwrap_or(0).saturating_sub(1)));
                 }
                 _ => {}
             }

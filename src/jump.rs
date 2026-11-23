@@ -151,6 +151,7 @@ mod tests {
         Row {
             line: Line::raw(format!("meta {name}/")),
             name: Some(5..5 + name.len()),
+            entry: None,
         }
     }
 
