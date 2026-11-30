@@ -343,7 +343,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             let hint_text = if preview_offset.is_some() {
                 "Enter: search  Ctrl-U: clear  Esc: cancel"
             } else if search.is_some() {
-                "n/N: next/prev  /: edit  Esc: leave search"
+                "n/N: next/prev  j/k: move  /: edit  Esc: leave search"
             } else if jump.is_some() {
                 "Jump: type a highlighted letter  Esc: cancel"
             } else if show_hints {
@@ -451,6 +451,10 @@ fn main() -> Result<(), Box<dyn Error>> {
                     }
                     continue;
                 }
+                if key.code != KeyCode::Char('g') {
+                    pending_g = false;
+                }
+                let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
                 match key.code {
                     KeyCode::Esc => {
                         if selection.selected().is_none() {
@@ -472,6 +476,17 @@ fn main() -> Result<(), Box<dyn Error>> {
                         }
                         continue;
                     }
+                    // With nothing selected, relative motions restore the pre-search entry first.
+                    KeyCode::Char('j' | 'k') if selection.selected().is_none() => {
+                        selection.select(active.restore(&rows));
+                        continue;
+                    }
+                    KeyCode::Char('u' | 'd') if ctrl && selection.selected().is_none() => {
+                        selection.select(active.restore(&rows));
+                        continue;
+                    }
+                    KeyCode::Char('j' | 'k' | 'g' | 'G') => {}
+                    KeyCode::Char('u' | 'd') if ctrl => {}
                     KeyCode::Enter | KeyCode::Char('e' | 'y' | 'Y')
                         if selection.selected().is_some() => {}
                     KeyCode::Char('.' | 'm' | 'q') => {}

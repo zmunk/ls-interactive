@@ -61,12 +61,15 @@ impl Search {
             .map_or(0, |(first, _)| offset.max(first.saturating_sub(height / 2)))
     }
 
+    /// Keeps the preferred entry even when it does not match, so refreshes do not
+    /// pull the cursor away from a row the user moved to deliberately.
     pub(super) fn selection(&self, rows: &[Row], preferred: Option<&Path>) -> Option<usize> {
-        self.matches
-            .iter()
-            .find(|(index, _)| preferred.is_some() && rows[*index].entry.as_deref() == preferred)
-            .or_else(|| self.matches.first())
-            .map(|(index, _)| *index)
+        preferred
+            .and_then(|path| {
+                rows.iter()
+                    .position(|row| row.entry.as_deref() == Some(path))
+            })
+            .or_else(|| self.matches.first().map(|(index, _)| *index))
     }
 
     pub(super) fn restore(&self, rows: &[Row]) -> Option<usize> {
@@ -77,12 +80,15 @@ impl Search {
             .or_else(|| (!rows.is_empty()).then_some(0))
     }
 
+    /// Nearest match strictly after (or before) `selected`, which need not match.
     pub(super) fn step(&self, selected: usize, forward: bool) -> Option<usize> {
-        let position = self.position(selected)?;
         let next = if forward {
-            position + 1
+            self.matches
+                .partition_point(|(index, _)| *index <= selected)
         } else {
-            position.checked_sub(1)?
+            self.matches
+                .partition_point(|(index, _)| *index < selected)
+                .checked_sub(1)?
         };
         self.matches.get(next).map(|(index, _)| *index)
     }
@@ -210,11 +216,13 @@ mod tests {
         assert_eq!(search.step(0, true), Some(2));
         assert_eq!(search.step(2, false), Some(0));
         assert_eq!(search.step(2, true), None);
+        assert_eq!(search.step(1, true), Some(2));
+        assert_eq!(search.step(1, false), Some(0));
         let preferred = rows[0].entry.clone();
         rows.rotate_left(1);
         search.update(&rows);
         assert_eq!(search.selection(&rows, preferred.as_deref()), Some(2));
-        assert_eq!(search.selection(&rows, rows[0].entry.as_deref()), Some(1));
+        assert_eq!(search.selection(&rows, rows[0].entry.as_deref()), Some(0));
         search.update(&rows[..2]);
         assert_eq!(search.selection(&rows[..2], preferred.as_deref()), Some(1));
         assert_eq!(search.restore(&rows), Some(0));

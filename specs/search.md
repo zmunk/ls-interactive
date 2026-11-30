@@ -12,14 +12,15 @@ Add two modes to `ls-interactive`: Search Query and Search Navigate. Search high
 
 ## Search Navigate
 
-- `n` and `N` select the next and previous matching rows, respectively. At either end, do nothing: no wraparound and no warning. `j` and `k` do not move the selection.
-- Enter, `.`, `m`, `y`/`Y`, and `e` retain their Normal behavior. `q` and Ctrl-C quit. Esc exits search instead of quitting, clears the query, and keeps the selected row.
-- With zero matches, show no selection. `n`/`N`, Enter, `e`, and `y`/`Y` are no-ops; `.`, `m`, `/`, Esc, and the quit keys remain available. Never fall back to acting on the first row.
+- `n` and `N` select the nearest matching row after and before the selected row, respectively, whether or not the selected row itself matches. If there is no such match, do nothing: no wraparound and no warning.
+- `j`/`k`, `gg`/`G`, and Ctrl-U/Ctrl-D move the selection as in Normal and may land on non-matching rows. If nothing is selected, `j`/`k` and Ctrl-U/Ctrl-D select the pre-search entry using the Esc restoration rules below instead of moving.
+- Enter, `.`, `m`, `y`/`Y`, and `e` retain their Normal behavior and act on the selected row, whether or not it matches. `q` and Ctrl-C quit. Esc exits search instead of quitting, clears the query, and keeps the selected row.
+- With zero matches, show no selection. While nothing is selected, `n`/`N`, Enter, `e`, and `y`/`Y` are no-ops; motion keys, `.`, `m`, `/`, Esc, and the quit keys remain available. Never fall back to acting on the first row.
 - If Esc exits without a selected match, restore the pre-search entry if it still exists. If it no longer exists, select the first row, or leave the selection empty if the listing is empty.
 
 ## Listing refreshes
 
-- After `.` (toggle hidden entries), `m` (toggle sort), or returning from the editor, reapply the query to the refreshed listing. Keep the same entry selected by path if it still matches; otherwise select the first match, or clear the selection if none match.
+- After `.` (toggle hidden entries), `m` (toggle sort), or returning from the editor, reapply the query to the refreshed listing. Keep the same entry selected by path if it still exists, even if it does not match. Otherwise, select the first match, or clear the selection if none match.
 - If Enter successfully changes directories, clear the query and return to Normal with the usual initial selection for the new directory. Copy notifications, redraws, and terminal resizes do not reset the search or selection.
 
 ## Matching and display
