@@ -4,7 +4,7 @@ use std::{
     io::{self, Write},
     ops::Range,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -56,6 +56,7 @@ fn load_rows(
     eza_args: &[OsString],
 ) -> Result<Vec<Row>, Box<dyn Error>> {
     let mut command = Command::new("eza");
+    command.stdin(Stdio::inherit());
     command.current_dir(directory).args(eza_args);
     if show_hidden {
         command.arg("-a");
