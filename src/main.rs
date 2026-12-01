@@ -13,7 +13,7 @@ use crossterm::{
     cursor::{MoveToColumn, Show},
     event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
     execute,
-    terminal::{disable_raw_mode, enable_raw_mode, size},
+    terminal::{self as term, disable_raw_mode, enable_raw_mode, size, ClearType},
 };
 use ratatui::{
     backend::CrosstermBackend,
@@ -230,10 +230,22 @@ fn resize_listing(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     row_count: usize,
 ) -> io::Result<()> {
-    let height = listing_height(row_count)?;
     let top = terminal.get_frame().area().y;
-    terminal.clear()?;
     terminal.set_cursor_position((0, top))?;
+    rebuild_viewport(terminal, row_count)
+}
+
+/// Recreates the inline viewport starting at the current cursor row.
+fn rebuild_viewport(
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    row_count: usize,
+) -> io::Result<()> {
+    let height = listing_height(row_count)?;
+    execute!(
+        io::stdout(),
+        MoveToColumn(0),
+        term::Clear(ClearType::FromCursorDown)
+    )?;
     *terminal = Terminal::with_options(
         CrosstermBackend::new(io::stdout()),
         TerminalOptions {
@@ -380,6 +392,9 @@ fn main() -> Result<(), Box<dyn Error>> {
                 cwd,
             );
         })?;
+        // Park the cursor at the viewport's top so it follows terminal reflow on resize.
+        let top = terminal.get_frame().area().y;
+        terminal.set_cursor_position((0, top))?;
 
         if let Some((_, until)) = &copied {
             if !event::poll(until.saturating_duration_since(Instant::now()))? {
@@ -389,6 +404,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         let event = event::read()?;
         if matches!(event, Event::Resize(..)) {
             jump = None;
+            // The terminal may have reflowed; rebuild from the cursor's actual row.
+            rebuild_viewport(&mut terminal, rows.len())?;
             continue;
         }
         if let Event::Key(key) = event {
